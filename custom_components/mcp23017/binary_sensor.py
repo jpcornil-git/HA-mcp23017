@@ -8,7 +8,7 @@ import voluptuous as vol
 
 from homeassistant.components.binary_sensor import PLATFORM_SCHEMA, BinarySensorEntity
 from homeassistant.helpers.device_registry import DeviceEntryType
-from . import async_get_or_create, setup_entry_status
+from . import async_register_entity, setup_entry_status
 from homeassistant.config_entries import SOURCE_IMPORT
 from homeassistant.core import callback
 import homeassistant.helpers.config_validation as cv
@@ -78,8 +78,8 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
     """Set up a MCP23017 binary_sensor entry."""
 
     binary_sensor_entity = MCP23017BinarySensor(hass, config_entry)
-    binary_sensor_entity.device = await async_get_or_create(
-        hass, config_entry, binary_sensor_entity
+    binary_sensor_entity.device = await async_register_entity(
+        hass, binary_sensor_entity
     )
 
     if await hass.async_add_executor_job(binary_sensor_entity.configure_device):

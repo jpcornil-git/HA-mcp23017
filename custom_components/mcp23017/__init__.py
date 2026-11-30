@@ -10,9 +10,9 @@ import smbus2
 
 from homeassistant.const import EVENT_HOMEASSISTANT_START, EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import callback
+from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import device_registry
 from homeassistant.helpers.entity_registry import async_migrate_entries
-from homeassistant.exceptions import ConfigEntryNotReady
 
 from .const import (
     CONF_FLOW_PIN_NUMBER,
@@ -171,6 +171,19 @@ async def async_setup_entry(hass, config_entry):
 
     # Register this setup instance
     with setup_entry_status:
+        try:
+            await async_get_or_create_component(hass, config_entry)
+        except ValueError as error:
+            domain_id = MCP23017.domain_id(
+                config_entry.data[CONF_I2C_BUS],
+                config_entry.data[CONF_I2C_ADDRESS],
+            )
+            raise ConfigEntryNotReady(
+                translation_domain=DOMAIN,
+                translation_key="cannot_access",
+                translation_placeholders={"id": domain_id},
+            ) from error
+
         # Forward entry setup to configured platform
         await hass.config_entries.async_forward_entry_setups(
             config_entry, [config_entry.data[CONF_FLOW_PLATFORM]]
@@ -219,50 +232,55 @@ async def async_unload_entry(hass, config_entry):
     return True
 
 
-async def async_get_or_create(hass, config_entry, entity):
-    """Get or create a MCP23017 component from entity i2c address."""
+async def async_get_or_create_component(hass, config_entry):
+    """Get or create a MCP23017 component for a config entry."""
 
-    i2c_address = entity.address
-    i2c_bus = entity.bus
+    i2c_address = config_entry.data[CONF_I2C_ADDRESS]
+    i2c_bus = config_entry.data[CONF_I2C_BUS]
     domain_id = MCP23017.domain_id(i2c_bus, i2c_address)
 
-    # DOMAIN data async mutex
-    try:
-        async with MCP23017_DATA_LOCK:
-            if domain_id in hass.data[DOMAIN]:
-                component = hass.data[DOMAIN][domain_id]
-            else:
-                # Try to create component when it doesn't exist
-                component = await hass.async_add_executor_job(
-                    functools.partial(MCP23017, i2c_bus, i2c_address)
-                )
-                hass.data[DOMAIN][domain_id] = component
+    async with MCP23017_DATA_LOCK:
+        if domain_id in hass.data[DOMAIN]:
+            return hass.data[DOMAIN][domain_id]
 
-                # Start polling thread if hass is already running
-                if hass.is_running:
-                    component.start_polling()
+        component = await hass.async_add_executor_job(
+            functools.partial(MCP23017, i2c_bus, i2c_address)
+        )
 
-                # Register a device combining all related entities
-                devices = device_registry.async_get(hass)
-                devices.async_get_or_create(
-                    config_entry_id=config_entry.entry_id,
-                    identifiers={(DOMAIN, i2c_bus, i2c_address)},
-                    manufacturer="MicroChip",
-                    model=DOMAIN,
-                    name=component.unique_id,
-                )
+        # Register a device combining all related entities
+        devices = device_registry.async_get(hass)
+        devices.async_get_or_create(
+            config_entry_id=config_entry.entry_id,
+            identifiers={(DOMAIN, i2c_bus, i2c_address)},
+            manufacturer="MicroChip",
+            model=DOMAIN,
+            name=component.unique_id,
+        )
 
-            # Link entity to component
-            await hass.async_add_executor_job(
-                functools.partial(component.register_entity, entity)
-            )
+        hass.data[DOMAIN][domain_id] = component
 
-    except ValueError as error:
-        raise ConfigEntryNotReady(
-            translation_domain=DOMAIN,
-            translation_key="cannot_access",
-            translation_placeholders={"id": domain_id},
-        ) from error
+        # Start polling thread if hass is already running
+        if hass.is_running:
+            component.start_polling()
+
+    return component
+
+
+async def async_register_entity(hass, entity):
+    """Register an entity with its MCP23017 component."""
+
+    domain_id = MCP23017.domain_id(entity.bus, entity.address)
+
+    async with MCP23017_DATA_LOCK:
+        try:
+            component = hass.data[DOMAIN][domain_id]
+        except KeyError as error:
+            raise RuntimeError(
+                f"MCP23017 component {domain_id} was not initialized before entity setup"
+            ) from error
+        await hass.async_add_executor_job(
+            functools.partial(component.register_entity, entity)
+        )
 
     return component
 
